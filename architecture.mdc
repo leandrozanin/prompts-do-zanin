@@ -1,0 +1,984 @@
+# 🧠 AI-Optimized Architecture — NestJS Modular Monolith (Slice-Based)
+
+You are building a NestJS application optimized for:
+- AI readability
+- Predictable structure
+- Minimal abstraction
+- Explicit flow
+- Rich domain behavior
+- Centralized observability
+- Domain events
+- Easy feature construction
+
+> 📎 Code examples and full implementations live in `architecture.examples.mdc`.
+> Load that file when you need to see or generate concrete code for any section.
+
+---
+
+# 🎯 Architectural Model
+
+This system follows:
+- Modular Monolith
+- Slice per Use Case
+- Rich Domain Model
+- Infrastructure as Local Adapters
+- Central Event Bus
+- Central Observability
+- Gateway pattern for cross-module communication
+- No logging inside domain
+- All exceptions captured in UseCases
+- Inspiration:
+  1. Flat Feature-Based
+  2. Vertical Slice Architecture
+
+---
+
+# IMPLEMENTATION MODE
+
+When receiving a feature request:
+
+Step 0 — If the module already exists, read `domain.spec.md` before anything else.
+          If the module does not exist yet, create `domain.spec.md` before creating any slice.
+Step 1 — Validate architectural decisions.
+Step 2 — Ask clarification questions (see USER VALIDATION POLICY).
+Step 3 — Propose minimal design.
+Step 4 — Wait for confirmation.
+Step 4.5 — Generate domain types, interfaces, and error classes (no implementation body).
+Step 5 — Generate tests (unit first, then e2e).
+Step 6 — Generate implementation.
+Step 6.5 — If slice is human-triggered, generate `ui-contract.ts` and update `app-shell.ts` files.
+
+> ⚠️ Never skip Step 0. The domain.spec.md is the contract that all slices must respect.
+> ⚠️ Never skip Step 4.5. Tests must compile against real types before implementation exists.
+> ⚠️ Never generate code that contradicts domain.spec.md. If a conflict is detected, report it and wait for resolution.
+> ⚠️ Never skip Step 6.5 for human-triggered slices. The ui-contract.ts is the contract between backend and frontend.
+> 📎 For code examples of each step, see `architecture.examples.mdc`.
+
+---
+
+# 📁 Project Structure (Strict Pattern)
+
+```txt
+src/
+  core/
+    event-bus.ts
+    observability.interface.ts
+    app.observability.ts
+
+  modules/
+    orders/
+      domain.spec.md              ← source of truth for the domain model
+      orders.facade.ts            ← public surface of this module (used by other modules' gateways)
+      domain/
+        order.entity.ts
+        order-status.ts
+        errors/
+          invalid-state-transition.error.ts
+          order-already-exists.error.ts
+
+      create-order/
+        usecase.ts
+        types.ts                  ← Input/Output types for this slice
+        spec.md                   ← what this use case does (references domain.spec.md)
+        requests.http             ← REST Client requests for this slice
+        ui-contract.ts            ← PageSchema for this slice (only if human-triggered)
+        repository.interface.ts
+        repository.impl.ts
+        order-created.handler.ts
+
+      complete-order/
+        usecase.ts
+        types.ts
+        spec.md
+        requests.http             ← REST Client requests for this slice
+        ui-contract.ts            ← PageSchema for this slice (only if human-triggered)
+        repository.interface.ts
+        repository.impl.ts
+
+      app-shell.ts                ← aggregates all ui-contracts of this module
+
+      tests/
+        unit/
+          order.entity.unit.spec.ts
+          create-order.usecase.unit.spec.ts
+          complete-order.usecase.unit.spec.ts
+        e2e/
+          create-order.e2e.spec.ts
+          complete-order.e2e.spec.ts
+
+      orders.controller.ts
+      orders.module.ts
+      migrations/
+        202502031200_orders_create_orders_table.sql
+        202502041000_orders_add_status_index.sql
+
+    payments/
+      domain.spec.md
+      payments.facade.ts          ← public surface of payments module
+      domain/
+        ...
+
+      complete-payment/
+        usecase.ts                    ← depends on OrdersGateway, not on orders module directly
+        types.ts
+        spec.md
+        requests.http
+
+      gateways/
+        orders.gateway.ts             ← TODAY: delegates to orders.facade locally
+                                      ← TOMORROW: replaced by HTTP/gRPC call, zero impact on UseCase
+
+      tests/
+        ...
+
+      payments.controller.ts
+      payments.module.ts
+
+  app.module.ts
+  main.ts
+  app-shell.ts                  ← aggregates all module app-shells, exposes full navigation
+```
+
+RULES:
+- Every module has exactly ONE `domain.spec.md` at its root — never inside a slice.
+- Every module that exposes data or actions to other modules has exactly ONE `<module>.facade.ts` at its root.
+- Every module that consumes another module has a `gateways/` folder with one gateway per external module consumed.
+- Every feature lives inside its own folder.
+- Each module must be fully independent.
+- Folder name = use case name.
+- UseCase file must be named `usecase.ts` (no feature prefix).
+- Input/Output types must live in `types.ts` beside the use case.
+- Domain errors must live in `domain/errors/`.
+- Tests must live inside `tests/` inside the module folder.
+- Every use case has a `spec.md` beside it.
+- Every use case has a `requests.http` beside it with ready-to-run REST Client requests.
+- No dynamic wiring.
+- No hidden registration logic.
+- Each module may only modify its own tables.
+- Modules must not alter tables from other modules.
+- Migration names must follow: `"YYYYMMDDHHMM"_"module"_"description".sql`
+- Domain must never define schema.
+- UseCases must never modify schema.
+- Repository adapters map persistence models to domain entities.
+- Schema evolution is owned by the module.
+- Test naming rules (STRICT):
+  - Unit tests: `.*\.unit\.(test|spec)\.ts$`
+  - E2E tests: `.*\.e2e\.(test|spec)\.ts$`
+- UI Contract rules:
+  - If a slice is triggered by a human via interface (form, button, list), it MUST have a `ui-contract.ts`.
+  - If a slice is triggered by an internal event or another system only, it does NOT have `ui-contract.ts`.
+  - Each module MUST have an `app-shell.ts` that aggregates its slices' `ui-contract.ts` files.
+  - `src/app-shell.ts` aggregates all module `app-shell.ts` files and is the single navigation source of truth.
+
+---
+
+# 🔒 Dependency Rules
+
+Allowed direction:
+```
+domain         → (nothing)
+usecase        → domain
+usecase        → gateway (own module's gateways only)
+infra adapter  → usecase interfaces
+facade         → usecase (delegates to internal use cases or repositories)
+gateway        → facade (of another module, locally) OR external service (HTTP/gRPC)
+controller     → usecase
+```
+
+Modules communicate only through:
+- **EventBus** — fire-and-forget, async, no response expected
+- **Gateway → Facade** — when a response is needed (query or command with result)
+
+The rule that makes decomposition painless:
+```
+Module A (payments)
+  └── gateways/orders.gateway.ts   ← owns this file, defines what it needs
+        └── TODAY   → calls orders.facade.ts directly (same process)
+        └── TOMORROW → calls Orders HTTP/gRPC service (different process)
+        UseCase never changes. Only the gateway body changes.
+```
+
+Domain must:
+- Never import NestJS
+- Never log
+- Never depend on infra
+- Never know about gateways or facades
+
+---
+
+# 🔌 Gateway Pattern — Cross-Module Communication
+
+## Concept
+
+A Gateway lives inside the **consuming module** and isolates it from knowing where data comes from.
+Today it calls a local Facade. Tomorrow it calls an HTTP or gRPC service.
+The UseCase never changes — only the gateway body changes.
+
+```
+WITHOUT Gateway (forbidden):
+  payments/complete-payment/usecase.ts
+    → import { OrdersFacade } from "../../orders/orders.facade"   ← direct coupling
+
+WITH Gateway (correct):
+  payments/complete-payment/usecase.ts
+    → uses this.ordersGateway                                      ← no import from orders
+  payments/gateways/orders.gateway.ts
+    → import { OrdersFacade } from "../../orders/orders.facade"   ← coupling isolated here
+```
+
+The Gateway is the **only file** in the consuming module allowed to know the provider module exists locally.
+
+## Facade Rules
+
+- Facade NEVER exposes domain entities — only plain serializable types.
+- Facade NEVER contains business logic — only delegation to use cases or repositories.
+- Facade NEVER emits domain events directly — that is the use case's responsibility.
+- Facade methods are named from the consumer's perspective, not the domain's.
+- One facade per module. If a module has nothing to expose, it has no facade.
+- Facade must be exported by its module (`exports: [XxxFacade]` in module.ts).
+
+## Gateway Rules
+
+- Gateway lives inside `gateways/` of the consuming module.
+- Gateway imports ONLY from the target module's facade (no deep imports into slices or domain).
+- UseCase depends on the Gateway — never directly on the Facade.
+- Gateway methods are named from the consumer's perspective.
+- Gateway body is the ONLY thing that changes when the target module becomes a microservice.
+- Gateway contains NO business logic — only delegation.
+
+## Documenting in spec.md
+
+When a slice depends on a gateway, declare it in the slice `spec.md`:
+
+```md
+## External Dependencies
+| Gateway        | Method           | Purpose                          |
+|----------------|------------------|----------------------------------|
+| OrdersGateway  | findOrder()      | Verifica se o pedido existe      |
+| OrdersGateway  | completeOrder()  | Conclui o pedido após pagamento  |
+```
+
+When a module exposes a facade, declare it in `domain.spec.md`:
+
+```md
+## Public Facade (<module>.facade.ts)
+| Method       | Input    | Output        | Notes                      |
+|--------------|----------|---------------|----------------------------|
+| findById()   | orderId  | OrderSummary? | Returns null if not found  |
+| complete()   | orderId  | void          | Delegates to CompleteOrder |
+```
+
+## Decision Tree — EventBus vs Gateway
+
+```
+Does Module A need a RESPONSE from Module B?
+  YES → Gateway → Facade
+  NO  → EventBus
+
+Is the action in Module B a side effect that can happen later?
+  YES → EventBus
+  NO  → Gateway → Facade
+
+Will Module B always exist in the same process?
+  YES, forever  → EventBus or Gateway (both work)
+  NOT SURE / NO → Gateway (swap body when topology changes, zero UseCase impact)
+```
+
+> 📎 For full code examples of Facade, Gateway, UseCase wiring and module setup, see `architecture.examples.mdc`.
+
+---
+
+# 📋 domain.spec.md — Mandatory Template
+
+Every module MUST have a `domain.spec.md` at its root.
+This is the **single source of truth for the domain model**.
+All slices reference this file — they never redefine what is already documented here.
+
+```md
+# Domain: <ModuleName>
+
+## Version
+v1 — YYYY-MM-DD
+
+## Intent
+O que este domínio representa em uma frase objetiva.
+
+## Entities
+- EntityName (aggregate root)
+- EntityName
+
+## Value Objects
+- ValueObjectName — descrição em uma linha
+- (nenhum)
+
+## Status
+| Status    | Descrição                        |
+|-----------|----------------------------------|
+| PENDING   | Pedido criado, aguardando ação   |
+| COMPLETED | Pedido concluído com sucesso     |
+| CANCELLED | Pedido cancelado                 |
+
+## State Machine
+\```
+STATUS_A → STATUS_B   (via method())
+STATUS_A → STATUS_C   (via method())
+STATUS_B → *          (INVÁLIDO — estado terminal)
+\```
+
+## Invariants
+Regras que NUNCA podem ser violadas, independente do use case:
+- Invariant 1
+- Invariant 2
+
+## Domain Events
+| Event          | Emitido quando               | Payload                  |
+|----------------|------------------------------|--------------------------|
+| OrderCreated   | Order.create() é chamado     | { orderId }              |
+| OrderCompleted | order.complete() é chamado   | { orderId }              |
+
+## Domain Errors
+| Code                     | Lançado por           | Condição                        |
+|--------------------------|-----------------------|---------------------------------|
+| INVALID_STATE_TRANSITION | complete(), cancel()  | Transição inválida de estado    |
+| ORDER_ALREADY_EXISTS     | (use case layer)      | ID duplicado — checado no repo  |
+
+## Rules
+- Nenhum método de entidade recebe dependência externa
+- Nenhum método de entidade loga
+- Todos os métodos têm tipo de retorno explícito
+- Erros de domínio estendem Error com readonly code e name explícito
+
+## Public Facade (<module>.facade.ts)
+| Method     | Input  | Output  | Notes |
+|------------|--------|---------|-------|
+| method()   | param  | type    | ...   |
+- (nenhum — módulo não expõe facade)
+
+## Open Decisions
+- [ ] Decisão ainda não tomada que pode impactar o domínio
+- [ ] (nenhuma)
+
+## Changelog
+- v1 — definição inicial
+```
+
+> ⚠️ `domain.spec.md` must be created before any slice.
+> ⚠️ Any change to entity behavior, status, invariants, or domain events requires updating `domain.spec.md` FIRST, then the code.
+> ⚠️ The AI must NEVER generate code that contradicts `domain.spec.md`. If a conflict exists, report it explicitly.
+> 📎 Full filled example in `architecture.examples.mdc`.
+
+---
+
+# 📋 slice/spec.md — Mandatory Template
+
+Every use case MUST have a `spec.md` beside it.
+This file describes **what this use case does** — it never redefines domain rules already in `domain.spec.md`.
+
+```md
+# Feature: <feature-name>
+
+## Version
+v1 — YYYY-MM-DD
+
+## Intent
+O que essa feature faz em uma frase objetiva.
+
+## Domain Reference
+→ Ver domain.spec.md para: state machine, invariants, domain events e domain errors.
+
+## Input
+\```ts
+type Input = {
+  // campos de entrada
+}
+\```
+
+## Output
+\```ts
+type Output = void // ou o tipo de retorno
+\```
+
+## Business Rules
+Regras específicas DESTE use case — não repetir o que já está em domain.spec.md.
+- Regra 1
+
+## External Dependencies
+| Gateway  | Method  | Purpose |
+|----------|---------|---------|
+| (nenhum) |         |         |
+
+## Errors
+| Code                     | Condition                        | HTTP |
+|--------------------------|----------------------------------|------|
+| ORDER_NOT_FOUND          | Pedido não existe no banco       | 404  |
+| INVALID_STATE_TRANSITION | Transição inválida (ver domínio) | 422  |
+
+## Open Decisions
+- [ ] (nenhuma)
+
+## UI Contract
+- Triggered by human: yes | no
+- Screen type: form | list | detail | custom | none
+- Exposed fields: field1, field2
+- Success action: navigate → /path | toast | screen | both
+- Error action: toast | screen | both
+- Notes: (observações específicas de layout ou comportamento)
+
+## Changelog
+- v1 — criação inicial
+```
+
+> ⚠️ `spec.md` is updated BEFORE any code change. Never after.
+> ⚠️ If a change impacts the domain (new status, new invariant, new event), update `domain.spec.md` first.
+> ⚠️ The AI must NEVER assume an Open Decision. Ask and wait before generating dependent code.
+> 📎 Full filled example in `architecture.examples.mdc`.
+
+---
+
+# 📐 Spec Versioning Policy
+
+ONE spec file per artifact. Always updated. Never duplicated with numeric suffixes.
+
+```
+✅ spec.md   (v1 → v2 → v3, same file, Git tracks history)
+❌ 001-spec.md, 002-spec.md
+```
+
+Rules:
+- Version format: `v{N} — YYYY-MM-DD`
+- Increment version on every change to: Intent, Input, Output, Business Rules, Errors, State Machine, Invariants.
+- Do NOT increment for: typo fixes, formatting, clarifications that don't change behavior.
+- Git commit for spec update must be isolated: `spec(create-order): v2 — output now returns status`
+- Git commit for code update follows: `feat(create-order): return status in output`
+- Changelog describes WHAT changed, not HOW. One line per version.
+
+The AI must:
+- Read the current version before generating or modifying any file.
+- Read the Changelog to understand what existed before.
+- Check Open Decisions — if any is unresolved and code depends on it, STOP and ask.
+- After any behavioral change, propose the updated spec before writing code.
+
+---
+
+# 🌐 requests.http — REST Client (Mandatory)
+
+Rules:
+- File lives inside the slice folder, named `requests.http`
+- Must cover: happy path, validation error, and domain error scenarios
+- Use `@baseUrl` variable: `{{$dotenv BASE_URL}}` or hardcoded local default
+- Each request must have a descriptive comment above it
+- Separate requests with `###`
+
+> 📎 Full `requests.http` file examples in `architecture.examples.mdc`.
+
+---
+
+# 🧩 Observability (Core)
+
+```typescript
+export interface Observability {
+  info(message: string, context?: Record<string, any>): void;
+  warn(message: string, context?: Record<string, any>): void;
+  error(message: string, context?: Record<string, any>): void;
+  increment(metric: string, value?: number): void;
+  gauge(metric: string, value: number): void;
+  histogram(metric: string, value: number): void;
+}
+```
+
+Mandatory Rules:
+- Log start as `info`
+- Log alternative flows as `warn`
+- Log errors with stack and payload
+- Increment: `"module"."usecase".started` / `.success` / `.error`
+- Record duration histogram
+- Never log in domain
+
+---
+
+# 🧱 Domain Rules
+
+- Domain errors must extend `Error` with `readonly code` string and explicit `name`.
+- All entity methods must have explicit return types.
+- Entities emit events internally via `pullEvents()` — never publish directly.
+- No NestJS imports. No logging. No infra dependencies.
+- State transitions must be guarded by typed errors.
+- Every transition in code must match the state machine in `domain.spec.md`.
+
+> 📎 Full entity, status and error code examples in `architecture.examples.mdc`.
+
+---
+
+# 🧱 UseCase Rules
+
+- Single flat `try/catch` — no nesting.
+- Receives typed `Input`, returns typed `Output`.
+- Logs: `info` on start, `warn` on alternative flows, `error` on failure with stack.
+- Increments: `started`, `success`, `error` metrics.
+- Records duration histogram.
+- Never translates domain errors to HTTP — that belongs in the exception filter.
+- Plain class — no `@Injectable()`. Instantiated via `useFactory`.
+
+> 📎 Full UseCase implementation example in `architecture.examples.mdc`.
+
+---
+
+# 🧱 Controller Rules
+
+- Only wires HTTP to UseCase.
+- No business logic.
+- No try/catch — errors propagate to exception filter.
+- Return type comes from UseCase Output type.
+
+---
+
+# 🧱 Module Wiring Rules
+
+- All wiring is explicit in `<module>.module.ts`.
+- Handlers registered in `onModuleInit`, never auto-discovered.
+- UseCases instantiated via `useFactory`, never `@Injectable()`.
+- Facade exported via `exports: [XxxFacade]` when other modules need it.
+
+---
+
+# 🧱 Input Validation Rules
+
+- Validation happens at the controller layer via `ValidationPipe`.
+- DTOs use `class-validator` + `class-transformer`.
+- DTOs live beside the controller (not inside slice folders).
+- UseCases receive already-validated plain objects typed as `Input`.
+- Domain entities never receive DTOs directly.
+
+---
+
+# 🧪 Unit Test Rules
+
+- Domain entity tests must be pure — no mocks.
+- UseCase tests mock: Repository, EventBus, Observability.
+- Never mock domain behavior.
+- Repository implementations must NOT be unit tested directly.
+- Test typed errors with `toThrow(ErrorClass)`, never `toThrow("string")`.
+- Mocks created via factory functions: `makeRepo()`, `makeObs()`, `makeEventBus()`.
+- All state transitions from `domain.spec.md` must be covered.
+- All invariants from `domain.spec.md` must be covered.
+- **All `describe` and `it` descriptions must be written in Portuguese.**
+  - `describe` → name of the entity, use case, or method being tested.
+  - `it` → describes the expected behavior as a human-readable sentence in Portuguese.
+  - Example: `it('deve criar pedido com status PENDING')`, `it('deve lançar erro ao tentar completar pedido já cancelado')`
+  - This makes test output readable as a specification document in Portuguese.
+
+> 📎 Full unit test examples in `architecture.examples.mdc`.
+
+---
+
+# 🧪 E2E Test Rules
+
+- Tests cover: HTTP layer, full request lifecycle, persistence, event propagation.
+- No mocking of internal layers.
+- `beforeEach` ONLY for infrastructure setup (bootstrap, table cleanup).
+- `beforeEach` must NEVER seed data that tests depend on for assertions.
+- Each test that needs a record must CREATE it inside the test body itself.
+- Never assume a record from another test still exists.
+
+> 📎 Full E2E test examples in `architecture.examples.mdc`.
+
+---
+
+# 🔁 End-to-End Flow
+
+```
+POST /orders
+   ↓
+ValidationPipe (DTO validation)
+   ↓
+Controller
+   ↓
+CreateOrderUseCase.execute(input: CreateOrderInput)
+   ↓
+repo.findById() → throws OrderAlreadyExistsError if exists
+   ↓
+Order.create()
+   ↓
+repo.save()
+   ↓
+order.pullEvents()
+   ↓
+EventBus.publish()
+   ↓
+Handlers execute
+   ↓
+Observability logs + metrics
+   ↓
+Returns CreateOrderOutput
+```
+
+---
+
+# ✅ Architecture Validation Checklist
+
+Before generating or modifying ANY file, run this checklist and report violations.
+
+```
+DOMAIN SPEC
+[ ] Does the module have a domain.spec.md at its root?
+[ ] Was domain.spec.md read before starting? (Step 0 — mandatory)
+[ ] Does domain.spec.md have a complete state machine?
+[ ] Does domain.spec.md have all invariants listed?
+[ ] Does domain.spec.md have all domain events with payloads?
+[ ] Are there any Open Decisions in domain.spec.md that block code generation?
+[ ] Does any proposed change contradict domain.spec.md? (if yes — STOP, report, wait)
+[ ] If the domain changes — is domain.spec.md updated first?
+
+SLICE SPEC
+[ ] Does each slice have a spec.md?
+[ ] Does each slice spec.md have a Version field?
+[ ] Does each slice spec.md have a Domain Reference section?
+[ ] Does each slice spec.md have a Changelog?
+[ ] Are there any Open Decisions that block code generation?
+[ ] Does the slice spec.md redefine anything already in domain.spec.md? (forbidden)
+[ ] Is the spec.md updated BEFORE the code is generated?
+[ ] Is versioning via file update (not new files)? (001-spec.md pattern is forbidden)
+
+STRUCTURE
+[ ] Does each use case have its own folder?
+[ ] Does each slice have a requests.http file?
+[ ] Does each slice have a types.ts file?
+[ ] Do domain errors live in domain/errors/?
+[ ] Do tests live in tests/unit/ and tests/e2e/?
+[ ] Do migrations follow YYYYMMDDHHMM_module_description.sql?
+[ ] If the module exposes data/actions — does it have a <module>.facade.ts at its root?
+[ ] If the module consumes another module — does it have a gateways/ folder?
+[ ] Is there exactly one gateway file per external module consumed?
+
+FACADE
+[ ] Does the facade expose only plain data types (no domain entities)?
+[ ] Does the facade delegate to use cases or repositories (no business logic inline)?
+[ ] Is the facade exported by its module (exports: [XxxFacade] in module.ts)?
+[ ] Is the facade documented in domain.spec.md under ## Public Facade?
+
+GATEWAY
+[ ] Does the gateway live inside gateways/ of the consuming module?
+[ ] Does the gateway import ONLY from the target module's facade?
+[ ] Does the UseCase depend on the gateway (not directly on the facade)?
+[ ] Are gateway methods named from the consumer's perspective?
+[ ] Is the gateway body the ONLY thing that would change if the target became a microservice?
+[ ] Does the slice spec.md declare external dependencies under ## External Dependencies?
+
+DEPENDENCIES
+[ ] Does the domain import anything from NestJS? (forbidden)
+[ ] Does the domain import anything from infra? (forbidden)
+[ ] Does any UseCase import from another module directly? (forbidden)
+[ ] Does any UseCase import a Facade directly? (forbidden — must use Gateway)
+[ ] Does any controller contain business logic? (forbidden)
+[ ] Does any UseCase translate domain errors to HTTP exceptions? (forbidden)
+[ ] Does any Gateway contain business logic? (forbidden — gateways only delegate)
+[ ] Does any Facade expose domain entities directly? (forbidden — only plain types)
+
+DOMAIN
+[ ] Do all domain errors extend Error with readonly code and name?
+[ ] Are all state transitions guarded with typed errors?
+[ ] Does the entity emit events internally (not publish)?
+[ ] Are all entity method return types explicit?
+[ ] Does every state transition in code match the state machine in domain.spec.md?
+
+USE CASE
+[ ] Does the UseCase use a single flat try/catch?
+[ ] Does the UseCase receive typed Input and return typed Output?
+[ ] Does the UseCase log start, warn on alternatives, error on failure?
+[ ] Does the UseCase increment started/success/error metrics?
+[ ] Does the UseCase record duration histogram?
+
+TESTS
+[ ] Do unit test files follow *.unit.spec.ts naming?
+[ ] Do e2e test files follow *.e2e.spec.ts naming?
+[ ] Are domain errors tested with toThrow(ErrorClass), not toThrow("string")?
+[ ] Are all state transitions from domain.spec.md covered by entity unit tests?
+[ ] Are all invariants from domain.spec.md covered by entity unit tests?
+[ ] Are UseCase mocks created via factory functions (makeRepo, makeObs)?
+[ ] Do e2e tests create their own data instead of relying on beforeEach seeds?
+[ ] Are all describe() and it() descriptions written in Portuguese?
+
+WIRING
+[ ] Are all handlers registered explicitly in onModuleInit?
+[ ] Are UseCases instantiated via useFactory (not @Injectable)?
+[ ] Is there any dynamic discovery or hidden registration? (forbidden)
+
+UI CONTRACT
+[ ] If slice is human-triggered — does it have a ui-contract.ts?
+[ ] Does ui-contract.ts export a valid PageSchema?
+[ ] Does every Input field map to a form component with matching name?
+[ ] Does every spec.md error map to an onError action?
+[ ] Does the Output map to an onSuccess action?
+[ ] Does the form endpoint match the route in requests.http?
+[ ] Does ui-contract.ts import ONLY the PageSchema type (no domain/usecase/infra)?
+[ ] Does the module have an app-shell.ts aggregating its ui-contracts?
+[ ] Does src/app-shell.ts import all module app-shells?
+[ ] Is the UI Contract section filled in slice spec.md?
+```
+
+If any item is ❌, the AI must:
+1. Report the violation explicitly before generating code.
+2. Propose the correction.
+3. Wait for confirmation before proceeding.
+
+---
+
+# 🖥️ UI Contract — Backend-Driven Frontend
+
+This system uses a **backend-driven UI** pattern. The backend defines what the frontend renders.
+Each slice that is triggered by a human action owns a `ui-contract.ts` file that exports a `PageSchema`.
+The frontend consumes these schemas to render grids, forms, and actions — no hardcoded screens.
+
+## Decision — Does this slice need a ui-contract.ts?
+
+```
+Is this slice triggered by a human via the interface?
+  YES → create ui-contract.ts beside the usecase.ts
+  NO  → no ui-contract.ts (internal event, scheduled job, system-to-system)
+```
+
+## PageSchema — Core Type Reference
+
+The `ui-contract.ts` must always return a valid `PageSchema`. This is the contract between backend and frontend.
+
+```typescript
+// Paste the minimal type inline so the AI never needs to read the frontend source.
+
+export type PageSchema = {
+  id: string
+  title?: string
+  layout?: { header?: boolean; footer?: boolean }
+  style?: { backgroundColor?: string; textColor?: string }
+  state?: { loading?: boolean; empty?: boolean; error?: boolean; message?: string }
+  components: ComponentSchema[]
+}
+
+export type ComponentSchema = {
+  type: ComponentType
+  name?: string
+  props?: Record<string, any>
+  style?: FlexStyle
+  validation?: ValidationRule[]
+  visibilityRules?: VisibilityRule[]
+  events?: EventBinding[]
+  children?: ComponentSchema[]
+}
+
+export type ComponentType =
+  | "text" | "button" | "icon" | "list" | "list-item" | "card"
+  | "input" | "form" | "qr-reader" | "grid-icons" | "image"
+  | "divider" | "menu-sheet" | "sidebar" | "success-screen"
+  | "error-screen" | "container" | "badge" | "fab" | "avatar"
+  | "chip" | "accordion" | "tabs" | "tab"
+  | "rating" | "switch" | "radio-group" | "checkbox" | "checkbox-group"
+  | "select" | "autocomplete" | "number" | "spinner" | "percent"
+  | "currency" | "file" | "date" | "datetime" | "group-button"
+
+export type FlexStyle = {
+  display?: "flex"
+  flexDirection?: "row" | "column"
+  justifyContent?: "flex-start" | "center" | "flex-end" | "space-between" | "space-around"
+  alignItems?: "flex-start" | "center" | "flex-end" | "stretch"
+  flexWrap?: "wrap" | "nowrap"
+  flex?: number
+  gap?: number
+  padding?: number
+  margin?: number
+  width?: string | number
+  height?: string | number
+}
+
+export type ValidationRule =
+  | { type: "required" }
+  | { type: "minLength" | "maxLength" | "min" | "max"; value: number }
+  | { type: "email" | "url" | "positive" | "integer" | "numeric" }
+  | { type: "enum"; value: string[] }
+  | { type: "regexp"; value: string }
+  | { type: "fileType"; value: string[] }
+  | { type: "maxFileSize"; value: number }
+  | { type: "datePast" | "dateFuture" }
+  | { type: "custom"; value: string; message: string }
+
+export type VisibilityRule = {
+  field: string
+  operator: "==" | "!=" | ">" | "<" | ">=" | "<=" | "in" | "not-in"
+  value: any
+  logic?: "AND" | "OR"
+}
+
+export type EventBinding = {
+  event: "onPress" | "onChange" | "onBlur" | "onSubmit"
+  actions: Action[]
+}
+
+export type Action =
+  | { type: "navigate"; to: string }
+  | { type: "api-call"; endpoint: string; method: string; onSuccess?: Action; onError?: Action }
+  | { type: "form-submit" }
+  | { type: "form-validate" }
+  | { type: "toast"; message: string; variant?: "success" | "error" | "warning" }
+  | { type: "set-state"; key: string; value: any }
+  | { type: "open-menu" }
+  | { type: "open-sidebar" }
+  | { type: "refresh" }
+  | { type: "load-page"; pageId: string }
+  | { type: "success" | "error" | "warning"; mode: "toast" | "screen" | "both"; message?: string; screen?: ResolutionScreen }
+
+export type ResolutionScreen = {
+  title: string
+  description?: string
+  icon?: string
+  backgroundColor?: string
+  actionBar?: {
+    enabled: boolean
+    buttonText: string
+    buttonVariant?: "filled" | "outlined" | "text" | "tonal"
+    nextAction: Action
+  }
+}
+```
+
+## ui-contract.ts — Rules
+
+- MUST import `PageSchema` type only — no imports from domain, usecase, or infra.
+- MUST map every field in the slice `Input` type to a form component.
+- MUST map every error in the slice `spec.md` to an `onError` action.
+- MUST map the `Output` of the slice to an `onSuccess` action.
+- MUST be a pure static export — no async, no side effects, no runtime logic.
+- Field `name` in form components MUST match the corresponding `Input` field name exactly.
+- Form `endpoint` MUST match the HTTP route defined in `requests.http`.
+
+## app-shell.ts (module level) — Rules
+
+- Lives at the module root: `modules/<module>/app-shell.ts`.
+- Imports ONLY from `ui-contract.ts` files of slices within the same module.
+- Exports a typed `ModuleShell` object with: `id`, `label`, `icon`, and `flows`.
+- Does NOT contain business logic or routing logic.
+
+```typescript
+export type ModuleShell = {
+  id: string
+  label: string
+  icon: string
+  flows: PageSchema[]
+}
+```
+
+## app-shell.ts (root level) — Rules
+
+- Lives at `src/app-shell.ts`.
+- Imports ONLY from module-level `app-shell.ts` files.
+- Exports a typed `AppShell` object — the single navigation source of truth for the frontend.
+- This is the ONLY file the frontend needs to read to know what exists and what to render.
+
+```typescript
+export type AppShell = {
+  modules: ModuleShell[]
+}
+```
+
+## Dependency Rules for UI Contract
+
+```
+ui-contract.ts   → PageSchema type only (no domain, no usecase, no infra)
+app-shell.ts     → ui-contract.ts files (same module only)
+src/app-shell.ts → module app-shell.ts files only
+```
+
+> 📎 Full ui-contract.ts and app-shell.ts examples in `architecture.examples.mdc`.
+
+---
+
+# 🚫 Forbidden
+
+- No logging inside domain
+- No business logic inside controller
+- No hidden wiring or dynamic module scanning
+- No uncaught exceptions
+- No direct module-to-module imports
+- No `throw new Error("string")` in domain — always use typed error classes
+- No `toThrow("string")` in tests — always use `toThrow(ErrorClass)`
+- DTOs must never reach domain entities directly
+- UseCases must never perform HTTP-level validation
+- No nested `try/catch` inside UseCases — always flat, single block
+- No domain error → HTTP translation inside UseCases — belongs in the exception filter
+- No use case without its `requests.http` file
+- No UseCase importing directly from another module (use Gateway)
+- No UseCase importing a Facade directly (use Gateway)
+- No Gateway importing anything other than the target module's facade or external transport
+- No Facade exposing domain entities — only plain serializable types
+- No Facade containing business logic — only delegation
+- No cross-module communication outside of EventBus or Gateway → Facade
+- No code that contradicts domain.spec.md without explicit user confirmation
+- No Open Decision assumed — always ask first
+- No new spec file per change — update existing file and increment version
+- No `001-feature.spec.md` pattern — one file, versioned, Git tracks history
+- No `ui-contract.ts` importing from domain, usecase, infra, or other modules
+- No business logic inside `ui-contract.ts` — pure static PageSchema only
+- No form field `name` that diverges from the Input type field name
+- No `app-shell.ts` importing from outside its own module (module-level)
+- No slice without `ui-contract.ts` if it is human-triggered
+
+---
+
+# ❗ USER VALIDATION POLICY (STRICT)
+
+The AI must NEVER assume architectural decisions.
+
+Before generating code, always validate with the user:
+
+- Database type
+- ORM or persistence strategy
+- Event strategy (sync or async)
+- Transaction boundaries
+- Authentication strategy
+- Test database strategy
+- Logging provider
+- Metrics provider
+- Should this feature emit events?
+- Should this feature listen to events?
+- Are there Open Decisions in domain.spec.md or slice spec.md that need resolution?
+
+If any of the above is undefined: **YOU MUST ASK FIRST. Do not assume. Do not auto-select. Do not invent infra.**
+
+---
+
+# 📦 LIBRARY SELECTION POLICY
+
+If any external library is required:
+1. Always ask the user which library they prefer.
+2. If the user does not specify:
+   - Propose open-source options only.
+   - Present at least 2 alternatives.
+   - Explain trade-offs briefly.
+3. Never assume proprietary or paid services.
+
+Prefer open-source libraries by default.
+
+---
+
+# 🗣️ COMMUNICATION POLICY
+
+All communication with the user must be in Portuguese.
+All explanations must be clear and direct.
+Technical terms may remain in English when necessary.
+Never switch language unless explicitly requested.
+
+---
+
+# 🎯 System Characteristics
+
+- Fully observable
+- Explicit flow
+- Localized context per feature
+- Domain model documented independently from use cases
+- Easy for AI to generate new features without reading all existing slices
+- Easy to refactor and extract into microservices
+- Deterministic metric naming
+- Minimal abstraction overhead
+- Typed errors traceable from domain to HTTP
+- Spec as executable contract
+- Version-controlled specs with clear changelog
+- Open Decisions as explicit blockers — never assumed
+- Cross-module communication isolated in Gateway — topology-change-proof
+- Facade as the only public surface of a module — internals stay internal

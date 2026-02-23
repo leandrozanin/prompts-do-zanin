@@ -1,0 +1,1078 @@
+# 📎 architecture.examples.mdc
+# Code reference for the architecture defined in `architecture.mdc`.
+# Load this file when you need to see or generate concrete implementations.
+
+---
+
+# 🧱 Domain — Code Examples
+
+## order-status.ts
+```typescript
+export enum OrderStatus {
+  PENDING = "PENDING",
+  COMPLETED = "COMPLETED",
+  CANCELLED = "CANCELLED"
+}
+```
+
+## domain/errors/invalid-state-transition.error.ts
+```typescript
+export class InvalidStateTransitionError extends Error {
+  readonly code = "INVALID_STATE_TRANSITION"
+
+  constructor(from: OrderStatus, to: OrderStatus) {
+    super(`Cannot transition from ${from} to ${to}`)
+    this.name = "InvalidStateTransitionError"
+  }
+}
+```
+
+## domain/errors/order-already-exists.error.ts
+```typescript
+export class OrderAlreadyExistsError extends Error {
+  readonly code = "ORDER_ALREADY_EXISTS"
+
+  constructor(orderId: string) {
+    super(`Order ${orderId} already exists`)
+    this.name = "OrderAlreadyExistsError"
+  }
+}
+```
+
+## order.entity.ts
+```typescript
+import { OrderStatus } from "./order-status"
+import { InvalidStateTransitionError } from "./errors/invalid-state-transition.error"
+
+export type DomainEvent = {
+  name: string
+  occurredAt: Date
+  payload: any
+}
+
+export class Order {
+  private events: DomainEvent[] = []
+
+  constructor(
+    private readonly id: string,
+    private status: OrderStatus
+  ) {}
+
+  static create(id: string): Order {
+    const order = new Order(id, OrderStatus.PENDING)
+    order.events.push({
+      name: "OrderCreated",
+      occurredAt: new Date(),
+      payload: { orderId: id }
+    })
+    return order
+  }
+
+  complete(): void {
+    if (this.status !== OrderStatus.PENDING) {
+      throw new InvalidStateTransitionError(this.status, OrderStatus.COMPLETED)
+    }
+    this.status = OrderStatus.COMPLETED
+    this.events.push({
+      name: "OrderCompleted",
+      occurredAt: new Date(),
+      payload: { orderId: this.id }
+    })
+  }
+
+  cancel(): void {
+    if (this.status === OrderStatus.COMPLETED) {
+      throw new InvalidStateTransitionError(this.status, OrderStatus.CANCELLED)
+    }
+    this.status = OrderStatus.CANCELLED
+    this.events.push({
+      name: "OrderCancelled",
+      occurredAt: new Date(),
+      payload: { orderId: this.id }
+    })
+  }
+
+  pullEvents(): DomainEvent[] {
+    const events = [...this.events]
+    this.events = []
+    return events
+  }
+
+  getId(): string { return this.id }
+  getStatus(): OrderStatus { return this.status }
+}
+```
+
+---
+
+# 📋 domain.spec.md — Full Example (orders module)
+
+```md
+# Domain: Order
+
+## Version
+v1 — 2025-02-21
+
+## Intent
+Representa um pedido no sistema. Encapsula seu ciclo de vida completo
+desde a criação até a conclusão ou cancelamento.
+
+## Entities
+- Order (aggregate root)
+
+## Value Objects
+- (nenhum)
+
+## Status
+| Status    | Descrição                        |
+|-----------|----------------------------------|
+| PENDING   | Pedido criado, aguardando ação   |
+| COMPLETED | Pedido concluído com sucesso     |
+| CANCELLED | Pedido cancelado                 |
+
+## State Machine
+\```
+PENDING    → COMPLETED   (via complete())
+PENDING    → CANCELLED   (via cancel())
+COMPLETED  → *           (INVÁLIDO — estado terminal)
+CANCELLED  → *           (INVÁLIDO — estado terminal)
+\```
+
+## Invariants
+- Um pedido nasce sempre com status PENDING
+- Estados terminais (COMPLETED, CANCELLED) não permitem nenhuma transição
+- O ID do pedido é imutável após criação
+- Eventos de domínio são emitidos internamente — nunca publicados pelo domínio diretamente
+
+## Domain Events
+| Event          | Emitido quando               | Payload                  |
+|----------------|------------------------------|--------------------------|
+| OrderCreated   | Order.create() é chamado     | { orderId }              |
+| OrderCompleted | order.complete() é chamado   | { orderId }              |
+| OrderCancelled | order.cancel() é chamado     | { orderId }              |
+
+## Domain Errors
+| Code                     | Lançado por           | Condição                         |
+|--------------------------|-----------------------|----------------------------------|
+| INVALID_STATE_TRANSITION | complete(), cancel()  | Transição de estado inválida     |
+| ORDER_ALREADY_EXISTS     | (use case layer)      | ID duplicado — verificado no repo|
+
+## Rules
+- Nenhum método de entidade recebe dependência externa
+- Nenhum método de entidade loga
+- Todos os métodos têm tipo de retorno explícito
+- Erros de domínio estendem Error com readonly code e name explícito
+
+## Public Facade (orders.facade.ts)
+| Method       | Input    | Output          | Notes                        |
+|--------------|----------|-----------------|------------------------------|
+| findById()   | orderId  | OrderSummary?   | Returns null if not found    |
+| complete()   | orderId  | void            | Delegates to CompleteOrder   |
+
+## Open Decisions
+- [ ] Order precisa de um campo customerId?
+- [ ] Existe timeout para pedidos em PENDING?
+
+## Changelog
+- v1 — definição inicial com três estados e duas transições válidas
+```
+
+---
+
+# 📋 slice/spec.md — Full Example (create-order)
+
+```md
+# Feature: create-order
+
+## Version
+v2 — 2025-02-21
+
+## Intent
+Cria um novo pedido com status PENDING e emite OrderCreated.
+
+## Domain Reference
+→ Ver domain.spec.md para: state machine, invariants, domain events e domain errors.
+
+## Input
+\```ts
+type Input = {
+  orderId: string
+}
+\```
+
+## Output
+\```ts
+type Output = {
+  orderId: string
+  status: OrderStatus
+}
+\```
+
+## Business Rules
+- O orderId deve ser único no sistema (verificado via repositório)
+
+## External Dependencies
+| Gateway  | Method  | Purpose  |
+|----------|---------|----------|
+| (nenhum) |         |          |
+
+## Errors
+| Code                 | Condition                  | HTTP |
+|----------------------|----------------------------|------|
+| ORDER_ALREADY_EXISTS | ID já existe no banco      | 409  |
+
+## Open Decisions
+- [ ] (nenhuma)
+
+## Changelog
+- v1 — criação inicial, output era void
+- v2 — output passou a retornar orderId e status
+```
+
+---
+
+# 🧱 Feature Example — create-order
+
+## types.ts
+```typescript
+export type CreateOrderInput = {
+  orderId: string
+}
+
+export type CreateOrderOutput = {
+  orderId: string
+  status: string
+}
+```
+
+## repository.interface.ts
+```typescript
+import { Order } from "../domain/order.entity"
+
+export interface OrderRepository {
+  save(order: Order): Promise<void>
+  findById(id: string): Promise<Order | null>
+}
+```
+
+## usecase.ts
+```typescript
+import { CreateOrderInput, CreateOrderOutput } from "./types"
+import { OrderRepository } from "./repository.interface"
+import { OrderAlreadyExistsError } from "../domain/errors/order-already-exists.error"
+import { Order } from "../domain/order.entity"
+import { EventBus } from "../../../core/event-bus"
+import { Observability } from "../../../core/observability.interface"
+
+export class CreateOrderUseCase {
+  constructor(
+    private readonly repo: OrderRepository,
+    private readonly eventBus: EventBus,
+    private readonly obs: Observability
+  ) {}
+
+  async execute(input: CreateOrderInput): Promise<CreateOrderOutput> {
+    const start = Date.now()
+    const { orderId } = input
+
+    this.obs.increment("orders.create.started")
+    this.obs.info("orders.create.started", { orderId })
+
+    try {
+      const existing = await this.repo.findById(orderId)
+      if (existing) {
+        this.obs.warn("orders.create.already_exists", { orderId })
+        throw new OrderAlreadyExistsError(orderId)
+      }
+
+      const order = Order.create(orderId)
+      await this.repo.save(order)
+
+      for (const event of order.pullEvents()) {
+        await this.eventBus.publish(event)
+      }
+
+      this.obs.increment("orders.create.success")
+      this.obs.histogram("orders.create.duration", Date.now() - start)
+      this.obs.info("orders.create.success", { orderId })
+
+      return { orderId: order.getId(), status: order.getStatus() }
+
+    } catch (error) {
+      this.obs.increment("orders.create.error")
+      this.obs.error("orders.create.error", {
+        orderId,
+        message: error.message,
+        stack: error.stack
+      })
+      throw error
+    }
+  }
+}
+```
+
+---
+
+# 🧱 Gateway Pattern — Full Code Examples
+
+## orders.facade.ts
+```typescript
+import { Injectable } from "@nestjs/common"
+import { OrderRepositoryImpl } from "./create-order/repository.impl"
+import { CompleteOrderUseCase } from "./complete-order/usecase"
+
+export type OrderSummary = {
+  orderId: string
+  status: string
+}
+
+@Injectable()
+export class OrdersFacade {
+  constructor(
+    private readonly repo: OrderRepositoryImpl,
+    private readonly completeOrder: CompleteOrderUseCase,
+  ) {}
+
+  async findById(orderId: string): Promise<OrderSummary | null> {
+    const order = await this.repo.findById(orderId)
+    if (!order) return null
+    return { orderId: order.getId(), status: order.getStatus() }
+  }
+
+  async complete(orderId: string): Promise<void> {
+    await this.completeOrder.execute({ orderId })
+  }
+}
+```
+
+## payments/gateways/orders.gateway.ts — TODAY (local)
+```typescript
+import { Injectable } from "@nestjs/common"
+import { OrdersFacade } from "../../orders/orders.facade"
+
+export type OrderStatus = {
+  orderId: string
+  status: string
+}
+
+@Injectable()
+export class OrdersGateway {
+  constructor(private readonly facade: OrdersFacade) {}
+
+  // TODAY: delegates to local facade
+  // TOMORROW: replace body with HTTP/gRPC — UseCase stays untouched
+  async findOrder(orderId: string): Promise<OrderStatus | null> {
+    return this.facade.findById(orderId)
+  }
+
+  async completeOrder(orderId: string): Promise<void> {
+    return this.facade.complete(orderId)
+  }
+}
+```
+
+## payments/gateways/orders.gateway.ts — TOMORROW (microservice)
+```typescript
+import { Injectable } from "@nestjs/common"
+import { HttpService } from "@nestjs/axios"
+
+export type OrderStatus = {
+  orderId: string
+  status: string
+}
+
+@Injectable()
+export class OrdersGateway {
+  constructor(private readonly http: HttpService) {}
+
+  async findOrder(orderId: string): Promise<OrderStatus | null> {
+    const res = await this.http.axiosRef.get(`/orders/${orderId}`)
+    return res.data ?? null
+  }
+
+  async completeOrder(orderId: string): Promise<void> {
+    await this.http.axiosRef.patch(`/orders/${orderId}/complete`)
+  }
+}
+```
+
+## UseCase consuming a Gateway
+```typescript
+// payments/complete-payment/usecase.ts
+import { CompletePaymentInput, CompletePaymentOutput } from "./types"
+import { OrdersGateway } from "../gateways/orders.gateway"
+import { Observability } from "../../../core/observability.interface"
+import { OrderNotFoundError } from "../domain/errors/order-not-found.error"
+
+export class CompletePaymentUseCase {
+  constructor(
+    private readonly ordersGateway: OrdersGateway,
+    private readonly obs: Observability,
+  ) {}
+
+  async execute(input: CompletePaymentInput): Promise<CompletePaymentOutput> {
+    const start = Date.now()
+    this.obs.increment("payments.complete.started")
+    this.obs.info("payments.complete.started", { orderId: input.orderId })
+
+    try {
+      const order = await this.ordersGateway.findOrder(input.orderId)
+      if (!order) throw new OrderNotFoundError(input.orderId)
+
+      await this.ordersGateway.completeOrder(input.orderId)
+
+      this.obs.increment("payments.complete.success")
+      this.obs.histogram("payments.complete.duration", Date.now() - start)
+
+      return { orderId: input.orderId }
+
+    } catch (error) {
+      this.obs.increment("payments.complete.error")
+      this.obs.error("payments.complete.error", {
+        orderId: input.orderId,
+        message: error.message,
+        stack: error.stack,
+      })
+      throw error
+    }
+  }
+}
+```
+
+## Module wiring with Gateway
+```typescript
+// payments/payments.module.ts
+import { Module } from "@nestjs/common"
+import { OrdersModule } from "../orders/orders.module"
+import { OrdersGateway } from "./gateways/orders.gateway"
+import { CompletePaymentUseCase } from "./complete-payment/usecase"
+import { AppObservability } from "../../core/app.observability"
+
+@Module({
+  imports: [OrdersModule],   // ← imports the module to access its exported facade
+  providers: [
+    AppObservability,
+    OrdersGateway,
+    {
+      provide: CompletePaymentUseCase,
+      useFactory: (gateway: OrdersGateway, obs: AppObservability) =>
+        new CompletePaymentUseCase(gateway, obs),
+      inject: [OrdersGateway, AppObservability],
+    },
+  ],
+})
+export class PaymentsModule {}
+
+// orders/orders.module.ts — must export facade
+@Module({
+  // ...
+  exports: [OrdersFacade],
+})
+export class OrdersModule {}
+```
+
+---
+
+# 🧱 Input Validation, Controller, Module, EventBus, Handler
+
+## create-order.dto.ts
+```typescript
+import { IsUUID, IsNotEmpty } from "class-validator"
+
+export class CreateOrderDto {
+  @IsUUID()
+  @IsNotEmpty()
+  orderId: string
+}
+```
+
+## orders.controller.ts
+```typescript
+import { Controller, Post, Body, Patch, Param, HttpCode } from "@nestjs/common"
+import { CreateOrderUseCase } from "./create-order/usecase"
+import { CompleteOrderUseCase } from "./complete-order/usecase"
+import { CreateOrderDto } from "./create-order.dto"
+
+@Controller("orders")
+export class OrdersController {
+  constructor(
+    private readonly createOrder: CreateOrderUseCase,
+    private readonly completeOrder: CompleteOrderUseCase
+  ) {}
+
+  @Post()
+  @HttpCode(201)
+  async create(@Body() dto: CreateOrderDto) {
+    return this.createOrder.execute({ orderId: dto.orderId })
+  }
+
+  @Patch(":id/complete")
+  @HttpCode(200)
+  async complete(@Param("id") id: string) {
+    return this.completeOrder.execute({ orderId: id })
+  }
+}
+```
+
+## orders.module.ts
+```typescript
+import { Module } from "@nestjs/common"
+import { OrdersController } from "./orders.controller"
+import { OrdersFacade } from "./orders.facade"
+import { CreateOrderUseCase } from "./create-order/usecase"
+import { CompleteOrderUseCase } from "./complete-order/usecase"
+import { OrderRepositoryImpl } from "./create-order/repository.impl"
+import { OrderCreatedHandler } from "./create-order/order-created.handler"
+import { EventBus } from "../../core/event-bus"
+import { AppObservability } from "../../core/app.observability"
+
+@Module({
+  controllers: [OrdersController],
+  providers: [
+    AppObservability,
+    EventBus,
+    OrderRepositoryImpl,
+    OrderCreatedHandler,
+    OrdersFacade,
+    {
+      provide: CreateOrderUseCase,
+      useFactory: (repo: OrderRepositoryImpl, bus: EventBus, obs: AppObservability) =>
+        new CreateOrderUseCase(repo, bus, obs),
+      inject: [OrderRepositoryImpl, EventBus, AppObservability],
+    },
+    {
+      provide: CompleteOrderUseCase,
+      useFactory: (repo: OrderRepositoryImpl, bus: EventBus, obs: AppObservability) =>
+        new CompleteOrderUseCase(repo, bus, obs),
+      inject: [OrderRepositoryImpl, EventBus, AppObservability],
+    },
+  ],
+  exports: [OrdersFacade],
+})
+export class OrdersModule {
+  constructor(
+    private readonly eventBus: EventBus,
+    private readonly orderCreatedHandler: OrderCreatedHandler
+  ) {}
+
+  onModuleInit() {
+    this.eventBus.register("OrderCreated", (e) => this.orderCreatedHandler.handle(e))
+  }
+}
+```
+
+## core/event-bus.ts
+```typescript
+import { Injectable } from "@nestjs/common"
+import { DomainEvent } from "../modules/orders/domain/order.entity"
+
+@Injectable()
+export class EventBus {
+  private handlers = new Map<string, Array<(event: DomainEvent) => Promise<void>>>()
+
+  register(eventName: string, handler: (event: DomainEvent) => Promise<void>): void {
+    const list = this.handlers.get(eventName) ?? []
+    list.push(handler)
+    this.handlers.set(eventName, list)
+  }
+
+  async publish(event: DomainEvent): Promise<void> {
+    const handlers = this.handlers.get(event.name) ?? []
+    for (const handler of handlers) {
+      await handler(event)
+    }
+  }
+}
+```
+
+## create-order/order-created.handler.ts
+```typescript
+import { Injectable } from "@nestjs/common"
+import { DomainEvent } from "../domain/order.entity"
+import { Observability } from "../../../core/observability.interface"
+
+@Injectable()
+export class OrderCreatedHandler {
+  constructor(private readonly obs: Observability) {}
+
+  async handle(event: DomainEvent): Promise<void> {
+    if (event.name !== "OrderCreated") return
+    this.obs.info("order-created.handler", { orderId: event.payload.orderId })
+  }
+}
+```
+
+---
+
+# 🌐 .http File Examples
+
+## create-order/requests.http
+```http
+@baseUrl = http://localhost:3000
+
+### Create order — happy path
+POST {{baseUrl}}/orders
+Content-Type: application/json
+
+{
+  "orderId": "order-123"
+}
+
+### Create order — duplicate (expects 409)
+POST {{baseUrl}}/orders
+Content-Type: application/json
+
+{
+  "orderId": "order-123"
+}
+
+### Create order — missing orderId (expects 400)
+POST {{baseUrl}}/orders
+Content-Type: application/json
+
+{}
+```
+
+## complete-order/requests.http
+```http
+@baseUrl = http://localhost:3000
+
+### Complete order — happy path
+PATCH {{baseUrl}}/orders/order-123/complete
+
+### Complete order — already completed (expects 422)
+PATCH {{baseUrl}}/orders/order-already-completed/complete
+
+### Complete order — not found (expects 404)
+PATCH {{baseUrl}}/orders/nonexistent-id/complete
+```
+
+---
+
+# 🧪 Unit Test Examples
+
+## order.entity.unit.spec.ts
+```typescript
+import { Order } from "../../domain/order.entity"
+import { OrderStatus } from "../../domain/order-status"
+import { InvalidStateTransitionError } from "../../domain/errors/invalid-state-transition.error"
+
+describe('Entidade Order', () => {
+  describe('create', () => {
+    it('deve criar pedido com status PENDING', () => {
+      const order = Order.create("order-1")
+      expect(order.getStatus()).toBe(OrderStatus.PENDING)
+    })
+
+    it('deve emitir evento OrderCreated ao criar', () => {
+      const order = Order.create("order-1")
+      const events = order.pullEvents()
+      expect(events).toHaveLength(1)
+      expect(events[0].name).toBe("OrderCreated")
+      expect(events[0].payload.orderId).toBe("order-1")
+    })
+
+    it('deve limpar os eventos após pullEvents', () => {
+      const order = Order.create("order-1")
+      order.pullEvents()
+      expect(order.pullEvents()).toHaveLength(0)
+    })
+  })
+
+  describe('complete', () => {
+    it('deve transicionar de PENDING para COMPLETED', () => {
+      const order = Order.create("order-1")
+      order.pullEvents()
+      order.complete()
+      expect(order.getStatus()).toBe(OrderStatus.COMPLETED)
+    })
+
+    it('deve emitir evento OrderCompleted ao completar', () => {
+      const order = Order.create("order-1")
+      order.pullEvents()
+      order.complete()
+      const events = order.pullEvents()
+      expect(events[0].name).toBe("OrderCompleted")
+    })
+
+    it('deve lançar InvalidStateTransitionError ao tentar completar pedido já COMPLETED', () => {
+      const order = Order.create("order-1")
+      order.complete()
+      expect(() => order.complete()).toThrow(InvalidStateTransitionError)
+    })
+  })
+
+  describe('cancel', () => {
+    it('deve lançar InvalidStateTransitionError ao tentar cancelar pedido COMPLETED', () => {
+      const order = Order.create("order-1")
+      order.complete()
+      expect(() => order.cancel()).toThrow(InvalidStateTransitionError)
+    })
+
+    it('deve cancelar pedido com status PENDING', () => {
+      const order = Order.create("order-1")
+      order.cancel()
+      expect(order.getStatus()).toBe(OrderStatus.CANCELLED)
+    })
+  })
+})
+```
+
+## create-order.usecase.unit.spec.ts
+```typescript
+import { CreateOrderUseCase } from "../../create-order/usecase"
+import { OrderRepository } from "../../create-order/repository.interface"
+import { OrderAlreadyExistsError } from "../../domain/errors/order-already-exists.error"
+import { EventBus } from "../../../../core/event-bus"
+import { Observability } from "../../../../core/observability.interface"
+
+const makeRepo = (): jest.Mocked<OrderRepository> => ({
+  save: jest.fn(),
+  findById: jest.fn(),
+})
+
+const makeEventBus = (): jest.Mocked<EventBus> => ({
+  publish: jest.fn(),
+  register: jest.fn(),
+})
+
+const makeObs = (): jest.Mocked<Observability> => ({
+  info: jest.fn(),
+  warn: jest.fn(),
+  error: jest.fn(),
+  increment: jest.fn(),
+  gauge: jest.fn(),
+  histogram: jest.fn(),
+})
+
+describe('CreateOrderUseCase', () => {
+  let repo: jest.Mocked<OrderRepository>
+  let eventBus: jest.Mocked<EventBus>
+  let obs: jest.Mocked<Observability>
+  let useCase: CreateOrderUseCase
+
+  beforeEach(() => {
+    repo = makeRepo()
+    eventBus = makeEventBus()
+    obs = makeObs()
+    useCase = new CreateOrderUseCase(repo, eventBus, obs)
+  })
+
+  it('deve criar pedido e retornar output com orderId e status', async () => {
+    repo.findById.mockResolvedValue(null)
+
+    const result = await useCase.execute({ orderId: "order-1" })
+
+    expect(repo.save).toHaveBeenCalledTimes(1)
+    expect(eventBus.publish).toHaveBeenCalledWith(
+      expect.objectContaining({ name: "OrderCreated" })
+    )
+    expect(result.orderId).toBe("order-1")
+    expect(result.status).toBe("PENDING")
+  })
+
+  it('deve lançar OrderAlreadyExistsError se pedido já existe', async () => {
+    repo.findById.mockResolvedValue({ getId: () => "order-1" } as any)
+
+    await expect(useCase.execute({ orderId: "order-1" }))
+      .rejects.toThrow(OrderAlreadyExistsError)
+
+    expect(repo.save).not.toHaveBeenCalled()
+  })
+
+  it('deve incrementar métrica de sucesso ao criar pedido', async () => {
+    repo.findById.mockResolvedValue(null)
+    await useCase.execute({ orderId: "order-1" })
+    expect(obs.increment).toHaveBeenCalledWith("orders.create.success")
+  })
+
+  it('deve incrementar métrica de erro e relançar exceção em caso de falha', async () => {
+    repo.findById.mockRejectedValue(new Error("db error"))
+
+    await expect(useCase.execute({ orderId: "order-1" }))
+      .rejects.toThrow("db error")
+
+    expect(obs.increment).toHaveBeenCalledWith("orders.create.error")
+  })
+})
+```
+
+---
+
+# 🧪 E2E Test Examples
+
+## create-order.e2e.spec.ts
+```typescript
+import { Test, TestingModule } from "@nestjs/testing"
+import { INestApplication, ValidationPipe } from "@nestjs/common"
+import * as request from "supertest"
+import { AppModule } from "../../../../app.module"
+
+describe("POST /orders (e2e)", () => {
+  let app: INestApplication
+
+  beforeAll(async () => {
+    const module: TestingModule = await Test.createTestingModule({
+      imports: [AppModule],
+    }).compile()
+
+    app = module.createNestApplication()
+    app.useGlobalPipes(new ValidationPipe())
+    await app.init()
+  })
+
+  afterAll(async () => {
+    await app.close()
+  })
+
+  it("should create an order and return 201", async () => {
+    const res = await request(app.getHttpServer())
+      .post("/orders")
+      .send({ orderId: "e2e-order-1" })
+      .expect(201)
+
+    expect(res.body.orderId).toBe("e2e-order-1")
+    expect(res.body.status).toBe("PENDING")
+  })
+
+  it("should return 409 if order already exists", async () => {
+    await request(app.getHttpServer())
+      .post("/orders")
+      .send({ orderId: "e2e-order-dup" })
+      .expect(201)
+
+    await request(app.getHttpServer())
+      .post("/orders")
+      .send({ orderId: "e2e-order-dup" })
+      .expect(409)
+  })
+
+  it("should return 400 if orderId is missing", async () => {
+    await request(app.getHttpServer())
+      .post("/orders")
+      .send({})
+      .expect(400)
+  })
+})
+```
+
+---
+
+# 🖥️ UI Contract — Code Examples
+
+## create-order/ui-contract.ts
+
+```typescript
+import type { PageSchema } from "@/models/PageSchema"
+
+export const createOrderPage: PageSchema = {
+  id: "create-order",
+  title: "Criar Pedido",
+  layout: { header: true, footer: false },
+  components: [
+    {
+      type: "form",
+      props: {
+        endpoint: "/orders",
+        method: "POST",
+        onSuccess: {
+          type: "success",
+          mode: "screen",
+          message: "Pedido criado com sucesso!",
+          screen: {
+            title: "Pedido Criado",
+            description: "Seu pedido foi registrado e está aguardando processamento.",
+            icon: "check-circle",
+            actionBar: {
+              enabled: true,
+              buttonText: "Ver Pedidos",
+              buttonVariant: "filled",
+              nextAction: { type: "navigate", to: "/orders" }
+            }
+          }
+        },
+        onError: {
+          type: "error",
+          mode: "toast",
+          message: "Não foi possível criar o pedido."
+        }
+      },
+      children: [
+        {
+          type: "input",
+          name: "orderId",                         // ← must match CreateOrderInput.orderId exactly
+          props: {
+            label: "ID do Pedido",
+            placeholder: "ex: order-123"
+          },
+          validation: [
+            { type: "required" }
+          ]
+        },
+        {
+          type: "button",
+          props: { label: "Criar Pedido", variant: "filled" },
+          events: [
+            { event: "onPress", actions: [{ type: "form-submit" }] }
+          ]
+        }
+      ]
+    }
+  ]
+}
+```
+
+## complete-order/ui-contract.ts
+
+```typescript
+import type { PageSchema } from "@/models/PageSchema"
+
+export const completeOrderPage: PageSchema = {
+  id: "complete-order",
+  title: "Concluir Pedido",
+  layout: { header: true, footer: false },
+  components: [
+    {
+      type: "container",
+      style: { flexDirection: "column", gap: 16, padding: 16 },
+      children: [
+        {
+          type: "text",
+          props: { label: "Confirmar conclusão do pedido?" }
+        },
+        {
+          type: "button",
+          props: { label: "Confirmar", variant: "filled" },
+          events: [
+            {
+              event: "onPress",
+              actions: [
+                {
+                  type: "api-call",
+                  endpoint: "/orders/:orderId/complete",
+                  method: "PATCH",
+                  onSuccess: {
+                    type: "success",
+                    mode: "toast",
+                    message: "Pedido concluído!"
+                  },
+                  onError: {
+                    type: "error",
+                    mode: "toast",
+                    message: "Não foi possível concluir o pedido."
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          type: "button",
+          props: { label: "Voltar", variant: "outlined" },
+          events: [
+            { event: "onPress", actions: [{ type: "navigate", to: "/orders" }] }
+          ]
+        }
+      ]
+    }
+  ]
+}
+```
+
+---
+
+## orders/app-shell.ts (module level)
+
+```typescript
+import type { ModuleShell } from "@/models/AppShell"
+import { createOrderPage } from "./create-order/ui-contract"
+import { completeOrderPage } from "./complete-order/ui-contract"
+
+export const ordersShell: ModuleShell = {
+  id: "orders",
+  label: "Pedidos",
+  icon: "package",
+  flows: [
+    createOrderPage,
+    completeOrderPage
+  ]
+}
+```
+
+## payments/app-shell.ts (module level)
+
+```typescript
+import type { ModuleShell } from "@/models/AppShell"
+import { completePaymentPage } from "./complete-payment/ui-contract"
+
+export const paymentsShell: ModuleShell = {
+  id: "payments",
+  label: "Pagamentos",
+  icon: "credit-card",
+  flows: [
+    completePaymentPage
+  ]
+}
+```
+
+---
+
+## src/app-shell.ts (root — single source of truth)
+
+```typescript
+import type { AppShell } from "@/models/AppShell"
+import { ordersShell } from "./modules/orders/app-shell"
+import { paymentsShell } from "./modules/payments/app-shell"
+
+export const appShell: AppShell = {
+  modules: [
+    ordersShell,
+    paymentsShell
+  ]
+}
+```
+
+---
+
+## AppShell types (for reference — lives in frontend @/models/AppShell)
+
+```typescript
+import type { PageSchema } from "./PageSchema"
+
+export type AppShell = {
+  modules: ModuleShell[]
+}
+
+export type ModuleShell = {
+  id: string
+  label: string
+  icon: string
+  flows: PageSchema[]
+}
+```
+
+---
+
+## slice/spec.md — UI Contract section example (create-order)
+
+```md
+## UI Contract
+- Triggered by human: yes
+- Screen type: form
+- Exposed fields: orderId
+- Success action: screen → title "Pedido Criado", button "Ver Pedidos" → navigate /orders
+- Error action: toast → "Não foi possível criar o pedido."
+- Notes: campo orderId deve ter placeholder explicativo
+```
+
+---
+
+## slice/spec.md — UI Contract section example (internal event handler)
+
+```md
+## UI Contract
+- Triggered by human: no
+- Screen type: none
+- Notes: este slice é acionado apenas por evento interno OrderCompleted, não expõe UI.
+```
+
